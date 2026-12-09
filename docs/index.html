@@ -1,0 +1,57 @@
+
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+
+    <title>MyWallet</title>
+
+    <meta name="theme-color" content="#17101F" />
+    <meta name="description" content="MyWallet — твои финансы под контролем" />
+
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="apple-touch-icon" href="./icon.png" />
+
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="MyWallet" />
+
+    <style id="expo-reset">
+      html, body {
+        height: 100%;
+        margin: 0;
+        background: #17101F;
+      }
+
+      body {
+        overflow: hidden;
+      }
+
+      #root {
+        display: flex;
+        height: 100%;
+        flex: 1;
+      }
+    </style>
+  <link rel="icon" href="/mywallet-app/favicon.ico"/></head>
+
+  <body>
+    <noscript>Для работы MyWallet необходимо включить JavaScript.</noscript>
+    <div id="root"></div>
+
+    <script>
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", () => {
+          navigator.serviceWorker.register("./service-worker.js", {
+            scope: "./"
+          }).catch(error => {
+            console.error("MyWallet offline error:", error);
+          });
+        });
+      }
+    </script>
+  <script src="/mywallet-app/_expo/static/js/web/index-b4d93f9d14c629df6884b5792a6a39a1.js" defer></script>
+</body>
+</html>
