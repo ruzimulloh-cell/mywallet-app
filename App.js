@@ -972,38 +972,45 @@ export default function App() {
   }
 
   function deleteGoal(id) {
-    Alert.alert(
-      'Удалить цель?',
-      'Накопленные деньги вернутся в свободный баланс.',
-      [
-        { text: 'Отмена', style: 'cancel' },
-        {
-          text: 'Удалить',
-          style: 'destructive',
-          onPress: () => setData(p => {
-            const goal = p.goals.find(g => g.id === id);
-            if (!goal) return p;
+    const removeGoal = () => {
+      setData(p => {
+        const goal = p.goals.find(g => g.id === id);
+        if (!goal) return p;
 
-            const saved = Number(goal.saved || 0);
-            const txs = saved > 0 ? [{
-              id: Date.now().toString(),
-              type: 'savings_withdrawal',
-              amount: saved,
-              title: `Возврат при удалении цели: ${goal.title}`,
-              category: 'Копилка',
-              goalId: id,
-              date: new Date().toISOString()
-            }, ...p.transactions] : p.transactions;
+        const saved = Number(goal.saved || 0);
+        const txs = saved > 0 ? [{
+          id: Date.now().toString(),
+          type: 'savings_withdrawal',
+          amount: saved,
+          title: `Возврат при закрытии копилки: ${goal.title}`,
+          category: 'Копилка',
+          goalId: id,
+          date: new Date().toISOString()
+        }, ...p.transactions] : p.transactions;
 
-            return {
-              ...p,
-              goals: p.goals.filter(g => g.id !== id),
-              transactions: txs
-            };
-          })
-        }
-      ]
-    );
+        return {
+          ...p,
+          goals: p.goals.filter(g => g.id !== id),
+          transactions: txs
+        };
+      });
+    };
+
+    const message = 'Копилка будет закрыта и удалена. Накопленные деньги (' +
+      money(data.goals.find(g => g.id === id)?.saved || 0) +
+      ') вернутся в свободный баланс. История операций сохранится.';
+
+    // React Native Alert не отображает диалог в браузере, поэтому для PWA
+    // используем стандартное подтверждение браузера.
+    if (Platform.OS === 'web') {
+      if (window.confirm('Закрыть копилку?\\n\\n' + message)) removeGoal();
+      return;
+    }
+
+    Alert.alert('Закрыть копилку?', message, [
+      { text: 'Отмена', style: 'cancel' },
+      { text: 'Закрыть и удалить', style: 'destructive', onPress: removeGoal }
+    ]);
   }
 
   function resetHistory() {
