@@ -1678,19 +1678,26 @@ export default function App() {
   }
 
   function removeRecurring(id) {
+    const remove = () => setData(p => ({
+      ...p,
+      recurring: p.recurring.filter(r => r.id !== id)
+    }));
+
+    // React Native Web ignores Alert.alert action buttons, so use the
+    // browser's native confirmation dialog on the web build.
+    if (Platform.OS === 'web') {
+      if (window.confirm('Удалить регулярную операцию?\nБудущие начисления больше не будут выполняться.')) {
+        remove();
+      }
+      return;
+    }
+
     Alert.alert(
       'Удалить регулярную операцию?',
       'Будущее начисление больше не будет выполняться.',
       [
         { text: 'Отмена', style: 'cancel' },
-        {
-          text: 'Удалить',
-          style: 'destructive',
-          onPress: () => setData(p => ({
-            ...p,
-            recurring: p.recurring.filter(r => r.id !== id)
-          }))
-        }
+        { text: 'Удалить', style: 'destructive', onPress: remove }
       ]
     );
   }
