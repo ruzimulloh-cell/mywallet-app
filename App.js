@@ -30,7 +30,12 @@ const CATEGORIES = ['Еда', 'Транспорт', 'Покупки', 'Разв�
 const money = n => Number(n || 0).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₸';
 
 const dateKey = value => {
-  const d = new Date(value);
+  // ISO-строка операции уже содержит календарную дату. Не разбираем её
+  // через UTC, чтобы Safari/iPhone не сдвигал день из-за часового пояса.
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)) {
+    return value.slice(0, 10);
+  }
+  const d = value instanceof Date ? value : new Date(value);
   return [
     d.getFullYear(),
     String(d.getMonth() + 1).padStart(2, '0'),
@@ -133,7 +138,12 @@ const normalizeData = parsed => {
         : {},
     recurring,
     debts,
-    notificationsEnabled: Boolean(parsed.notificationsEnabled)
+    notificationsEnabled: Boolean(parsed.notificationsEnabled),
+    profile: {
+      name: String(parsed.profile?.name || ''),
+      cardHolder: String(parsed.profile?.cardHolder || 'ABDUVALIEV RUZMAT'),
+      cardLast4: String(parsed.profile?.cardLast4 || '4444').replace(/\D/g, '').slice(-4) || '4444'
+    }
   };
 };
 
@@ -294,6 +304,11 @@ export default function App() {
   const [debtDueDate, setDebtDueDate] = useState('');
   const [editingDebtId, setEditingDebtId] = useState(null);
   const [payingDebtId, setPayingDebtId] = useState(null);
+  const [profileNameInput, setProfileNameInput] = useState('');
+  const [cardHolderInput, setCardHolderInput] = useState('');
+  const [cardLast4Input, setCardLast4Input] = useState('');
+  const [editingTransactionId, setEditingTransactionId] = useState(null);
+  const [editingGoalId, setEditingGoalId] = useState(null);
 
   const homeEntrance = useRef(new Animated.Value(0)).current;
 
@@ -617,12 +632,121 @@ export default function App() {
     setModal(type);
   }
 
+  function openProfile() {
+    setProfileNameInput(data.profile?.name || '');
+    setCardHolderInput(data.profile?.cardHolder || 'ABDUVALIEV RUZMAT');
+    setCardLast4Input(data.profile?.cardLast4 || '4444');
+    setModal('profile');
+  }
+
+  function saveProfile() {
+    const cardLast4 = cardLast4Input.replace(/\D/g, '').slice(-4);
+    if (cardLast4.length !== 4) {
+      return Alert.alert('Проверь карту', 'Укажи ровно 4 последние цифры карты.');
+    }
+    setData(prev => ({
+      ...prev,
+      profile: {
+        ...(prev.profile || {}),
+        name: profileNameInput.trim(),
+        cardHolder: cardHolderInput.trim() || 'CARD HOLDER',
+        cardLast4
+      }
+    }));
+    closeModal();
+  }
+
+  function openEditGoal(goal) {
+    setEditingGoalId(goal.id);
+    setSelectedGoal(goal.id);
+    setTitle(goal.title || '');
+    setAmount(String(goal.target || ''));
+    setModal('editGoal');
+  }
+
+  function saveGoalEdits() {
+    const value = parseAmount();
+    if (!title.trim() || !value || value <= 0 || !Number.isFinite(value)) {
+      return Alert.alert('Проверь данные', 'Укажи название цели и корректную сумму.');
+    }
+    const goal = data.goals.find(g => g.id === editingGoalId);
+    if (!goal) return Alert.alert('Ошибка', 'Копилка не найдена.');
+    if (value < Number(goal.saved || 0)) {
+      return Alert.alert('Слишком маленькая цель', 'Цель не может быть меньше уже накопленной суммы.');
+    }
+    setData(prev => ({
+      ...prev,
+      goals: prev.goals.map(g => g.id === editingGoalId
+        ? { ...g, title: title.trim(), target: value }
+        : g)
+    }));
+    closeModal();
+  }
+
+  function openEditTransaction(transaction) {
+    if (!['income', 'expense'].includes(transaction.type)) {
+      return Alert.alert('Недоступно для редактирования', 'Пока можно редактировать обычные доходы и расходы. Переводы и движения копилок оставлены без изменений, чтобы не нарушить баланс.');
+    }
+    setEditingTransactionId(transaction.id);
+    setAmount(String(transaction.amount || ''));
+    setTitle(transaction.title || '');
+    setCategory(transaction.category || 'Другое');
+    setSelectedAccountId(transaction.accountId || accounts[0]?.id || 'bank');
+    setModal('editTransaction');
+  }
+
+  function saveEditedTransaction() {
+    const value = parseAmount();
+    const old = data.transactions.find(t => t.id === editingTransactionId);
+    const newAccount = accounts.find(a => a.id === selectedAccountId);
+    if (!old || !newAccount) return Alert.alert('Ошибка', 'Операция или счёт не найдены.');
+    if (!value || value <= 0 || !Number.isFinite(value)) {
+      return Alert.alert('Проверь сумму', 'Введи корректную сумму операции.');
+    }
+
+    const oldValue = Number(old.amount || 0);
+    const oldAccountId = old.accountId || accounts[0]?.id;
+    const oldAccount = accounts.find(a => a.id === oldAccountId);
+    const deltaForNewAccount = old.type === 'income' ? value : -value;
+    const restoredOldBalance = oldAccount
+      ? Number(oldAccount.balance || 0) + (old.type === 'income' ? -oldValue : oldValue)
+      : 0;
+    const resultingNewBalance = (newAccount.id === oldAccountId
+      ? restoredOldBalance
+      : Number(newAccount.balance || 0)) + deltaForNewAccount;
+
+    if (old.type === 'expense' && resultingNewBalance < -0.001) {
+      return Alert.alert('Недостаточно средств', 'На выбранном счёте не хватит денег для этой операции.');
+    }
+    if (old.type === 'expense' && available + oldValue - value < -0.001) {
+      return Alert.alert('Недостаточно свободных средств', 'После изменения расхода свободный баланс станет отрицательным.');
+    }
+
+    setData(prev => ({
+      ...prev,
+      accounts: prev.accounts.map(a => {
+        if (a.id === oldAccountId && a.id === newAccount.id) {
+          return { ...a, balance: resultingNewBalance };
+        }
+        if (a.id === oldAccountId) return { ...a, balance: restoredOldBalance };
+        if (a.id === newAccount.id) return { ...a, balance: Number(a.balance || 0) + deltaForNewAccount };
+        return a;
+      }),
+      transactions: prev.transactions.map(t => t.id === editingTransactionId
+        ? { ...t, amount: value, title: title.trim() || (old.type === 'income' ? 'Доход' : 'Расход'), category, accountId: newAccount.id }
+        : t)
+    }));
+    closeModal();
+  }
+
   function closeModal() {
     setModal('');
     setSelectedGoal(null);
     setEditingAccountId(null);
     setEditingDebtId(null);
     setPayingDebtId(null);
+    setEditingTransactionId(null);
+    setEditingGoalId(null);
   }
 
   function parseAmount() {
@@ -797,21 +921,54 @@ export default function App() {
   }
 
   function deleteTransaction(id) {
-    Alert.alert(
-      'Удалить операцию?',
-      'Запись исчезнет из истории, остатки счетов не изменятся.',
-      [
-        { text: 'Отмена', style: 'cancel' },
-        {
-          text: 'Удалить',
-          style: 'destructive',
-          onPress: () => setData(p => ({
-            ...p,
-            transactions: p.transactions.filter(t => t.id !== id)
-          }))
-        }
-      ]
-    );
+    const remove = () => setData(prev => {
+      const transaction = prev.transactions.find(t => t.id === id);
+      if (!transaction) return prev;
+      const value = Number(transaction.amount || 0);
+      let nextAccounts = [...prev.accounts];
+      let nextGoals = [...prev.goals];
+      let nextDebts = [...prev.debts];
+
+      if (transaction.type === 'income' || transaction.type === 'expense') {
+        nextAccounts = nextAccounts.map(a => a.id === transaction.accountId
+          ? { ...a, balance: Number(a.balance || 0) + (transaction.type === 'income' ? -value : value) }
+          : a);
+      } else if (transaction.type === 'transfer') {
+        nextAccounts = nextAccounts.map(a => {
+          if (a.id === transaction.fromAccountId) return { ...a, balance: Number(a.balance || 0) + value };
+          if (a.id === transaction.toAccountId) return { ...a, balance: Number(a.balance || 0) - value };
+          return a;
+        });
+      } else if (transaction.type === 'savings_deposit' || transaction.type === 'savings_withdrawal') {
+        nextGoals = nextGoals.map(g => g.id === transaction.goalId
+          ? { ...g, saved: Math.max(0, Number(g.saved || 0) + (transaction.type === 'savings_deposit' ? -value : value)) }
+          : g);
+      }
+
+      if (transaction.debtId) {
+        nextDebts = nextDebts.map(d => d.id === transaction.debtId
+          ? { ...d, paid: Math.max(0, Number(d.paid || 0) - value) }
+          : d);
+      }
+
+      return {
+        ...prev,
+        accounts: nextAccounts,
+        goals: nextGoals,
+        debts: nextDebts,
+        transactions: prev.transactions.filter(t => t.id !== id)
+      };
+    });
+
+    const message = 'Операция будет удалена, а связанный баланс счёта/копилки и платёж по долгу будут скорректированы.';
+    if (Platform.OS === 'web') {
+      if (window.confirm('Удалить операцию?\\n\\n' + message)) remove();
+      return;
+    }
+    Alert.alert('Удалить операцию?', message, [
+      { text: 'Отмена', style: 'cancel' },
+      { text: 'Удалить', style: 'destructive', onPress: remove }
+    ]);
   }
 
   function deleteGoal(id) {
@@ -1576,11 +1733,13 @@ export default function App() {
             </LinearGradient>
             <Text style={styles.brand}>MY WALLET</Text>
           </View>
-          <Text style={styles.subtitle}>Твои финансы. Твои правила.</Text>
+          <Text style={styles.subtitle}>Твои финансы. Твои правила. · Профиль — справа</Text>
         </View>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>MW</Text>
-        </View>
+        <TouchableOpacity style={styles.avatar} onPress={openProfile} activeOpacity={0.75}>
+          <Text style={styles.avatarText}>
+            {(data.profile?.name || 'MW').trim().split(/\s+/).slice(0, 2).map(x => x[0]).join('').toUpperCase()}
+          </Text>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -1589,16 +1748,12 @@ export default function App() {
     const positive = item.type === 'income' || item.type === 'savings_withdrawal';
     const depositTx = item.type === 'savings_deposit';
     const transferTx = item.type === 'transfer';
-
     const color = transferTx ? GOLD : positive ? GREEN : depositTx ? GOLD : RED;
     const sign = transferTx ? '↔' : positive ? '+' : '−';
-
     const account = accounts.find(a => a.id === item.accountId);
     const from = accounts.find(a => a.id === item.fromAccountId);
     const to = accounts.find(a => a.id === item.toAccountId);
-
     let subtitle = `${item.category || 'Другое'} · ${formatDate(item.date)}`;
-
     if (transferTx) {
       subtitle = `${from?.name || 'Счёт'} → ${to?.name || 'Счёт'} · ${formatDate(item.date)}`;
     } else if (account) {
@@ -1606,32 +1761,39 @@ export default function App() {
     }
 
     return (
-      <TouchableOpacity
-        style={styles.transaction}
-        onLongPress={() => deleteTransaction(item.id)}
-        activeOpacity={0.75}
-      >
-        <View style={[
-          styles.transactionIcon,
-          { backgroundColor: positive ? '#153B35' : '#302044' }
-        ]}>
-          <Text style={{ color, fontSize: 20, fontWeight: '900' }}>
-            {transferTx ? '⇄' :
-              item.type === 'income' ? '↙' :
-                item.type === 'savings_deposit' ? '↓' :
-                  item.type === 'savings_withdrawal' ? '↑' : '↗'}
+      <View style={styles.transaction}>
+        <TouchableOpacity
+          style={styles.transactionMain}
+          onPress={() => openEditTransaction(item)}
+          activeOpacity={0.75}
+        >
+          <View style={[
+            styles.transactionIcon,
+            { backgroundColor: positive ? '#153B35' : '#302044' }
+          ]}>
+            <Text style={{ color, fontSize: 20, fontWeight: '900' }}>
+              {transferTx ? '⇄' :
+                item.type === 'income' ? '↙' :
+                  item.type === 'savings_deposit' ? '↓' :
+                    item.type === 'savings_withdrawal' ? '↑' : '↗'}
+            </Text>
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.transactionTitle}>{item.title}</Text>
+            <Text style={styles.smallText}>{subtitle}</Text>
+          </View>
+          <Text style={{ color, fontWeight: '800', fontSize: 12 }}>
+            {sign}{money(item.amount)}
           </Text>
-        </View>
-
-        <View style={{ flex: 1 }}>
-          <Text style={styles.transactionTitle}>{item.title}</Text>
-          <Text style={styles.smallText}>{subtitle}</Text>
-        </View>
-
-        <Text style={{ color, fontWeight: '800', fontSize: 12 }}>
-          {sign}{money(item.amount)}
-        </Text>
-      </TouchableOpacity>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.transactionDelete}
+          onPress={() => deleteTransaction(item.id)}
+          accessibilityLabel="Удалить операцию"
+        >
+          <Text style={styles.transactionDeleteText}>×</Text>
+        </TouchableOpacity>
+      </View>
     );
   }
 
@@ -1684,74 +1846,78 @@ export default function App() {
     const year = calendarMonth.getFullYear();
     const month = calendarMonth.getMonth();
     const offset = (new Date(year, month, 1).getDay() + 6) % 7;
-
     const days = [
       ...Array(offset).fill(null),
       ...Array.from({ length: new Date(year, month + 1, 0).getDate() }, (_, i) => i + 1)
     ];
-
     while (days.length % 7) days.push(null);
 
+    const content = (
+      <View style={styles.calendarOverlay}>
+        <View style={styles.calendarModal}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.modalTitle}>Выбор периода</Text>
+            <TouchableOpacity onPress={() => setCalendarVisible(false)}>
+              <Text style={styles.closeButton}>×</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.calendarInstruction}>
+            {calendarStep === 'start' ? 'Выбери начальную дату' : 'Выбери конечную дату'}
+          </Text>
+          <View style={styles.calendarMonthRow}>
+            <TouchableOpacity style={styles.monthArrow}
+              onPress={() => setCalendarMonth(new Date(year, month - 1, 1))}>
+              <Text style={styles.monthArrowText}>‹</Text>
+            </TouchableOpacity>
+            <Text style={styles.calendarMonthTitle}>
+              {calendarMonth.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' })}
+            </Text>
+            <TouchableOpacity style={styles.monthArrow}
+              onPress={() => setCalendarMonth(new Date(year, month + 1, 1))}>
+              <Text style={styles.monthArrowText}>›</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.calendarGrid}>
+            {['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map(d => (
+              <View key={d} style={styles.calendarCell}>
+                <Text style={styles.weekDay}>{d}</Text>
+              </View>
+            ))}
+            {days.map((day, i) => day ? (
+              <TouchableOpacity key={`${year}-${month}-${day}`}
+                style={styles.calendarCell}
+                onPress={() => chooseCalendarDate(dateKey(new Date(year, month, day)))}>
+                <View style={[
+                  styles.calendarDay,
+                  (
+                    dateKey(new Date(year, month, day)) === calendarStart ||
+                    dateKey(new Date(year, month, day)) === calendarEnd
+                  ) && styles.calendarDaySelected,
+                  calendarStart && calendarEnd &&
+                    dateKey(new Date(year, month, day)) > calendarStart &&
+                    dateKey(new Date(year, month, day)) < calendarEnd &&
+                    styles.calendarDayInRange
+                ]}>
+                  <Text style={styles.calendarDayText}>{day}</Text>
+                </View>
+              </TouchableOpacity>
+            ) : <View key={`e${i}`} style={styles.calendarCell} />)}
+          </View>
+          <Button label="Применить период" onPress={applyCalendar} />
+          <Button label="Отмена" secondary onPress={() => setCalendarVisible(false)} />
+        </View>
+      </View>
+    );
+
+    // На web/Safari используем обычный overlay вместо портального Modal:
+    // так календарь остаётся внутри страницы и не пытается открыть внешнюю страницу.
+    if (Platform.OS === 'web') {
+      return calendarVisible ? <View style={styles.calendarWebOverlay}>{content}</View> : null;
+    }
     return (
       <Modal visible={calendarVisible} transparent animationType="fade"
         onRequestClose={() => setCalendarVisible(false)}>
-        <View style={styles.calendarOverlay}>
-          <View style={styles.calendarModal}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.modalTitle}>Выбор периода</Text>
-              <TouchableOpacity onPress={() => setCalendarVisible(false)}>
-                <Text style={styles.closeButton}>×</Text>
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.calendarInstruction}>
-              {calendarStep === 'start' ? 'Выбери начальную дату' : 'Выбери конечную дату'}
-            </Text>
-
-            <View style={styles.calendarMonthRow}>
-              <TouchableOpacity style={styles.monthArrow}
-                onPress={() => setCalendarMonth(new Date(year, month - 1, 1))}>
-                <Text style={styles.monthArrowText}>‹</Text>
-              </TouchableOpacity>
-
-              <Text style={styles.calendarMonthTitle}>
-                {calendarMonth.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' })}
-              </Text>
-
-              <TouchableOpacity style={styles.monthArrow}
-                onPress={() => setCalendarMonth(new Date(year, month + 1, 1))}>
-                <Text style={styles.monthArrowText}>›</Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.calendarGrid}>
-              {['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map(d => (
-                <View key={d} style={styles.calendarCell}>
-                  <Text style={styles.weekDay}>{d}</Text>
-                </View>
-              ))}
-
-              {days.map((day, i) => day ? (
-                <TouchableOpacity key={`${year}-${month}-${day}`}
-                  style={styles.calendarCell}
-                  onPress={() => chooseCalendarDate(dateKey(new Date(year, month, day)))}>
-                  <View style={[
-                    styles.calendarDay,
-                    (
-                      dateKey(new Date(year, month, day)) === calendarStart ||
-                      dateKey(new Date(year, month, day)) === calendarEnd
-                    ) && styles.calendarDaySelected
-                  ]}>
-                    <Text style={styles.calendarDayText}>{day}</Text>
-                  </View>
-                </TouchableOpacity>
-              ) : <View key={`e${i}`} style={styles.calendarCell} />)}
-            </View>
-
-            <Button label="Применить период" onPress={applyCalendar} />
-            <Button label="Отмена" secondary onPress={() => setCalendarVisible(false)} />
-          </View>
-        </View>
+        {content}
       </Modal>
     );
   }
@@ -1819,6 +1985,13 @@ export default function App() {
   function Home() {
     return (
       <>
+        {!!data.profile?.name && (
+          <View style={styles.welcomeBlock}>
+            <Text style={styles.welcomeEyebrow}>MY WALLET</Text>
+            <Text style={styles.welcomeTitle}>Добро пожаловать, {data.profile.name}</Text>
+            <Text style={styles.welcomeSubtitle}>Твои финансы под контролем.</Text>
+          </View>
+        )}
         <Animated.View style={{
           opacity: homeEntrance,
           transform: [{
@@ -1839,12 +2012,12 @@ export default function App() {
               <View style={styles.chipLineVertical} />
             </View>
 
-            <Text style={styles.bankCardNumber}>••••  ••••  ••••  4444</Text>
+            <Text style={styles.bankCardNumber}>••••  ••••  ••••  {data.profile?.cardLast4 || '4444'}</Text>
 
             <View style={styles.bankCardBottom}>
               <View>
                 <Text style={styles.cardCaption}>CARDHOLDER</Text>
-                <Text style={styles.cardHolderName}>ABDUVALIEV RUZMAT</Text>
+                <Text style={styles.cardHolderName}>{data.profile?.cardHolder || 'ABDUVALIEV RUZMAT'}</Text>
               </View>
               <Text style={styles.bankCardCurrency}>KZT</Text>
             </View>
@@ -1991,7 +2164,7 @@ export default function App() {
 
         <Text style={styles.backupHint}>
           Переводы меняют остатки выбранных счетов, но не меняют общий баланс.
-          Удаление записи о переводе не отменяет сам перевод.
+          Удаление перевода отменяет его и корректирует остатки обоих счетов.
         </Text>
       </>
     );
@@ -2076,7 +2249,7 @@ export default function App() {
             : <Text style={styles.empty}>Ничего не найдено</Text>}
         </Card>
 
-        <Text style={styles.smallText}>Чтобы удалить операцию, удерживай её пальцем.</Text>
+        <Text style={styles.smallText}>Нажми на операцию, чтобы изменить доход или расход. Кнопка × удаляет запись и корректирует связанный баланс.</Text>
 
         <TouchableOpacity style={styles.resetHistoryButton} onPress={resetHistory}>
           <Text style={styles.resetHistoryText}>⌫ Сбросить историю операций</Text>
@@ -2151,6 +2324,9 @@ export default function App() {
             <Card key={g.id}>
               <View style={styles.sectionHeader}>
                 <Text style={styles.goalTitle}>✦ {g.title}</Text>
+                <TouchableOpacity onPress={() => openEditGoal(g)} style={{ marginRight: 14 }}>
+                  <Text style={styles.link}>Изменить</Text>
+                </TouchableOpacity>
                 <TouchableOpacity onPress={() => deleteGoal(g.id)}>
                   <Text style={styles.deleteText}>Удалить</Text>
                 </TouchableOpacity>
@@ -2534,13 +2710,16 @@ export default function App() {
 
   // Модальное окно вызывается как функция — не превращать в <EntryModal />.
   function EntryModal() {
-    const isTx = modal === 'income' || modal === 'expense';
+    const isTx = modal === 'income' || modal === 'expense' || modal === 'editTransaction';
     const isDebtForm = modal === 'debt';
     const isDebtPayment = modal === 'debtPayment';
 
     const headings = {
       income: 'Новый доход',
       expense: 'Новый расход',
+      editTransaction: 'Изменить операцию',
+      editGoal: 'Изменить копилку',
+      profile: 'Профиль и карта',
       goal: 'Новая цель',
       save: 'Пополнить копилку',
       withdraw: 'Вернуть деньги',
@@ -2601,10 +2780,45 @@ export default function App() {
                 </TouchableOpacity>
               </View>
 
-              {(modal === 'goal' || isTx || modal === 'recurring') && (
+              {modal === 'profile' && (
+                <>
+                  <Text style={styles.inputLabel}>Твоё имя</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Как к тебе обращаться"
+                    placeholderTextColor={MUTED}
+                    value={profileNameInput}
+                    onChangeText={setProfileNameInput}
+                    maxLength={40}
+                  />
+                  <Text style={styles.inputLabel}>Имя держателя карты</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Например, IVAN IVANOV"
+                    placeholderTextColor={MUTED}
+                    value={cardHolderInput}
+                    onChangeText={setCardHolderInput}
+                    maxLength={28}
+                    autoCapitalize="characters"
+                  />
+                  <Text style={styles.inputLabel}>Последние 4 цифры карты</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="4444"
+                    placeholderTextColor={MUTED}
+                    value={cardLast4Input}
+                    onChangeText={value => setCardLast4Input(value.replace(/\D/g, '').slice(0, 4))}
+                    keyboardType="number-pad"
+                    maxLength={4}
+                  />
+                  <Text style={styles.smallText}>Полный номер карты не сохраняется — только последние четыре цифры.</Text>
+                </>
+              )}
+
+              {(modal === 'goal' || modal === 'editGoal' || isTx || modal === 'recurring') && (
                 <>
                   <Text style={styles.inputLabel}>
-                    {modal === 'goal' ? 'Название цели' : 'Описание'}
+                    {modal === 'goal' || modal === 'editGoal' ? 'Название копилки' : 'Описание'}
                   </Text>
                   <TextInput
                     style={styles.input}
@@ -2801,10 +3015,10 @@ export default function App() {
                 </>
               )}
 
-              {modal !== 'account' && (
+              {modal !== 'account' && modal !== 'profile' && (
                 <>
                   <Text style={styles.inputLabel}>
-                    {modal === 'goal' ? 'Сумма цели' :
+                    {modal === 'goal' || modal === 'editGoal' ? 'Целевая сумма' :
                       modal === 'budget' || modal === 'categoryBudget' ? 'Лимит на месяц' :
                         isDebtForm ? 'Общая сумма долга' :
                           isDebtPayment ? 'Сумма платежа' : 'Сумма'}
@@ -2838,13 +3052,18 @@ export default function App() {
                 </Text>
               )}
 
-              <Text style={styles.smallText}>Валюта: казахстанский тенге (₸)</Text>
+              {modal !== 'profile' && (
+                <Text style={styles.smallText}>Валюта: казахстанский тенге (₸)</Text>
+              )}
 
               <Button
                 label={
                   modal === 'income' ? 'Добавить доход' :
                     modal === 'expense' ? 'Добавить расход' :
-                      modal === 'goal' ? 'Создать цель' :
+                      modal === 'goal' ? 'Создать копилку' :
+                        modal === 'editGoal' ? 'Сохранить копилку' :
+                          modal === 'editTransaction' ? 'Сохранить операцию' :
+                            modal === 'profile' ? 'Сохранить профиль' :
                         modal === 'budget' ? 'Сохранить бюджет' :
                           modal === 'categoryBudget' ? 'Сохранить лимит' :
                             modal === 'recurring' ? 'Создать расписание' :
@@ -2858,6 +3077,9 @@ export default function App() {
                   if (modal === 'income') addTransaction('income');
                   else if (modal === 'expense') addTransaction('expense');
                   else if (modal === 'goal') addGoal();
+                  else if (modal === 'editGoal') saveGoalEdits();
+                  else if (modal === 'editTransaction') saveEditedTransaction();
+                  else if (modal === 'profile') saveProfile();
                   else if (modal === 'save') deposit();
                   else if (modal === 'withdraw') withdrawFromGoal();
                   else if (modal === 'budget') saveBudget();
@@ -2928,6 +3150,31 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  welcomeBlock: {
+    paddingHorizontal: 2,
+    paddingTop: 2,
+    paddingBottom: 12
+  },
+  welcomeEyebrow: {
+    color: GOLD,
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 2
+  },
+  welcomeTitle: {
+    color: LIGHT,
+    fontSize: 21,
+    fontWeight: '900',
+    marginTop: 5
+  },
+  welcomeSubtitle: {
+    color: MUTED,
+    fontSize: 12,
+    marginTop: 4
+  },
+  calendarDayInRange: {
+    backgroundColor: '#7651A4'
+  },
   intro: {
     flex: 1,
     justifyContent: 'center',
@@ -3222,7 +3469,28 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#FFFFFF12',
+    gap: 8
+  },
+  transactionMain: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 11
+  },
+  transactionDelete: {
+    width: 30,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    backgroundColor: '#351B2B'
+  },
+  transactionDeleteText: {
+    color: RED,
+    fontSize: 22,
+    fontWeight: '800',
+    lineHeight: 25
   },
   transactionIcon: {
     width: 43,
@@ -3471,6 +3739,15 @@ const styles = StyleSheet.create({
     backgroundColor: '#08040EDB',
     justifyContent: 'center',
     padding: 17
+  },
+  calendarWebOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 9999,
+    elevation: 20
   },
   calendarModal: {
     backgroundColor: '#211531',
