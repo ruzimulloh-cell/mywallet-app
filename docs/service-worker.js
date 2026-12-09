@@ -1,5 +1,4 @@
-
-const CACHE_NAME = "mywallet-v2";
+const CACHE_NAME = "mywallet-v3";
 
 const APP_ROOT = self.registration.scope;
 
@@ -11,8 +10,7 @@ const APP_SHELL = [
 
 self.addEventListener("install", event => {
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(APP_SHELL))
+    caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL))
   );
 
   self.skipWaiting();
@@ -40,50 +38,24 @@ self.addEventListener("fetch", event => {
   const url = new URL(request.url);
 
   if (url.origin !== self.location.origin) return;
-
   if (!url.pathname.startsWith(new URL(APP_ROOT).pathname)) return;
 
-  if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then(response => {
-          if (response.ok) {
-            const copy = response.clone();
-
-            caches.open(CACHE_NAME).then(cache => {
-              cache.put(request, copy);
-            });
-          }
-
-          return response;
-        })
-        .catch(async () => {
-          return (
-            await caches.match(request)
-          ) || (
-            await caches.match(APP_ROOT)
-          );
-        })
-    );
-
-    return;
-  }
-
+  // Always prefer the newest online app files; use cache only when offline.
   event.respondWith(
-    caches.match(request).then(cached => {
-      if (cached) return cached;
-
-      return fetch(request).then(response => {
+    fetch(request)
+      .then(response => {
         if (response.ok) {
           const copy = response.clone();
-
-          caches.open(CACHE_NAME).then(cache => {
-            cache.put(request, copy);
-          });
+          caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
         }
-
         return response;
-      });
-    })
+      })
+      .catch(async () => {
+        return (
+          await caches.match(request)
+        ) || (
+          request.mode === "navigate" ? await caches.match(APP_ROOT) : undefined
+        ) || Response.error();
+      })
   );
 });
